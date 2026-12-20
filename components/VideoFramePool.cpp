@@ -216,6 +216,10 @@ void VideoFramePool::getVideoFrameTask() {
             return;
         }
         ALOGV("%s(): fence wait unsucessful err=%d", __func__, err);
+        // Android 12's C2SyncVariables::waitForChange() compares the syscall's -1
+        // against errno values, so a plain futex timeout comes back as C2_BAD_VALUE.
+        // Retry like a timeout instead of giving up on the output buffers.
+        err = C2_TIMED_OUT;
     } else if (err == C2_OMITTED) {
         // Fenced version is not supported, try legacy version.
         err = mBlockPool->fetchGraphicBlock(mSize.width, mSize.height,
