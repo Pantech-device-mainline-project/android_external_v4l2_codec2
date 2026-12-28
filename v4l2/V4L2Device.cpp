@@ -155,7 +155,6 @@ V4L2Buffer::V4L2Buffer(scoped_refptr<V4L2Device> device, enum v4l2_buf_type type
     mV4l2Buffer.index = bufferId;
     mV4l2Buffer.type = type;
     mV4l2Buffer.memory = memory;
-    mV4l2Buffer.memory = V4L2_MEMORY_DMABUF;
     mPlaneMappings.resize(mV4l2Buffer.length);
 }
 
