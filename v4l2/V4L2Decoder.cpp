@@ -105,6 +105,10 @@ V4L2Decoder::~V4L2Decoder() {
 
     mWeakThisFactory.InvalidateWeakPtrs();
 
+    while (!mTiledBuffers.empty()) {
+        mTiledBuffers.pop();
+    }
+
     // Streamoff input and output queue.
     if (mOutputQueue) {
         mOutputQueue->streamoff();
@@ -179,6 +183,17 @@ bool V4L2Decoder::start(const VideoCodec& codec, const size_t inputBufferSize,
         ALOGE("Failed to create V4L2 queue.");
         return false;
     }
+
+    // The tiles have to be copied, take them if there is nothing else only.
+    const std::vector<uint32_t> outputFormats =
+            mDevice->enumerateSupportedPixelformats(V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+    mTiled = !isSecure &&
+             std::find(outputFormats.begin(), outputFormats.end(), kTiledOutputFourcc) !=
+                     outputFormats.end() &&
+             std::none_of(outputFormats.begin(), outputFormats.end(), [](uint32_t pixfmt) {
+                 return std::find(kSupportedOutputFourccs.begin(), kSupportedOutputFourccs.end(),
+                                  pixfmt) != kSupportedOutputFourccs.end();
+             });
     if (!setupInputFormat(inputPixelFormat, inputBufferSize)) {
         ALOGE("Failed to setup input format.");
         return false;
@@ -312,6 +327,7 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
     if (!format || !numOutputBuffers) {
         return false;
     }
+    const size_t numDeviceBuffers = *numOutputBuffers;
     *numOutputBuffers = std::max(*numOutputBuffers, minOutputBuffersCount);
 
     const ui::Size codedSize(format->fmt.pix_mp.width, format->fmt.pix_mp.height);
@@ -331,6 +347,12 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
     if (isEmpty(mCodedSize)) {
         ALOGE("Failed to get resolution from V4L2 driver.");
         return false;
+    }
+
+    // The frames that go out are others, the device only needs a few more than it holds on to.
+    if (mTiled) {
+        *numOutputBuffers = numDeviceBuffers;
+        memory = V4L2_MEMORY_MMAP;
     }
 
     if (mOutputQueue->isStreaming()) {
@@ -359,7 +381,7 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
         return false;
     }
 
-    return true;
+    return !mTiled || startTiledOutput();
 }
 
 void V4L2Decoder::decode(std::unique_ptr<ConstBitstreamBuffer> buffer, DecodeCB decodeCb) {
@@ -547,6 +569,14 @@ void V4L2Decoder::pumpDecodeRequest() {
         }
 
         mPendingDecodeCbs.insert(std::make_pair(bitstreamId, std::move(request.decodeCb)));
+
+        if (mTiledChange && canChangeTiledResolution()) {
+            mTiledChange = false;
+            if (!changeResolution()) {
+                onError();
+                return;
+            }
+        }
     }
 }
 
@@ -577,6 +607,9 @@ void V4L2Decoder::flush() {
     const bool isOutputStreaming = mOutputQueue->isStreaming();
     mDevice->stopPolling();
     mOutputQueue->streamoff();
+    while (!mTiledBuffers.empty()) {
+        mTiledBuffers.pop();
+    }
 
     // Extract currently enqueued output picture buffers to be queued later first.
     // See b/270003218 and b/297228544.
@@ -599,6 +632,10 @@ void V4L2Decoder::flush() {
     mInputQueue->streamon();
     if (isOutputStreaming) {
         mOutputQueue->streamon();
+        if (mTiled && !queueTiledBuffers()) {
+            onError();
+            return;
+        }
     }
 
     // If there is no free buffer at mOutputQueue, tryFetchVideoFrame() should be triggerred after
@@ -681,6 +718,11 @@ void V4L2Decoder::serviceDeviceTask(bool event) {
         ALOGV("DQBUF from output queue, bufferId=%zu, bitstreamId=%d, bytesused=%zu, isLast=%d",
               bufferId, bitstreamId, bytesUsed, isLast);
 
+        if (mTiled) {
+            mTiledBuffers.push(std::move(dequeuedBuffer));
+            continue;
+        }
+
         // Get the corresponding VideoFrame of the dequeued buffer.
         auto it = mFrameAtDevice.find(bufferId);
         ALOG_ASSERT(it != mFrameAtDevice.end(), "buffer %zu is not found at mFrameAtDevice",
@@ -717,9 +759,16 @@ void V4L2Decoder::serviceDeviceTask(bool event) {
         }
     }
 
+    if (mTiled && outputDequeued) {
+        outputTiledFrames();
+        if (mState == State::Error) return;
+    }
+
     // Handle resolution change event.
     if (event && dequeueResolutionChangeEvent()) {
-        if (!changeResolution()) {
+        if (mTiled && !canChangeTiledResolution()) {
+            mTiledChange = true;
+        } else if (!changeResolution()) {
             onError();
             return;
         }
@@ -762,6 +811,9 @@ bool V4L2Decoder::changeResolution() {
         mInitialEosBuffer = nullptr;
     }
 
+    mTiledTarget = nullptr;
+    mTiledLayout = std::nullopt;
+
     if (!startOutputQueue(mMinNumOutputBuffers, V4L2_MEMORY_DMABUF)) {
         ALOGE("Failed to start output queue during DRC.");
         return false;
@@ -780,7 +832,8 @@ bool V4L2Decoder::changeResolution() {
     mVideoFramePool.reset();
     // Always use flexible pixel 420 format YCBCR_420_888 in Android.
     mVideoFramePool = mGetPoolCb.Run(mCodedSize, HalPixelFormat::YCBCR_420_888,
-                                     mOutputQueue->allocatedBuffersCount());
+                                     mTiled ? mMinNumOutputBuffers
+                                            : mOutputQueue->allocatedBuffersCount());
     if (!mVideoFramePool) {
         ALOGE("Failed to get block pool with size: %s", toString(mCodedSize).c_str());
         return false;
@@ -804,6 +857,10 @@ bool V4L2Decoder::setupOutputFormat(const ui::Size& size) {
         }
     }
 
+    if (mTiled && mOutputQueue->setFormat(kTiledOutputFourcc, size, 0) != std::nullopt) {
+        return true;
+    }
+
     ALOGE("Failed to find supported pixel format");
     return false;
 }
@@ -816,6 +873,14 @@ void V4L2Decoder::tryFetchVideoFrame() {
     if (!mVideoFramePool) {
         ALOGE("mVideoFramePool is null, failed to get the instance after resolution change?");
         onError();
+        return;
+    }
+
+    if (mTiled) {
+        if (!mTiledTarget && !mVideoFramePool->getVideoFrame(::base::BindOnce(
+                                     &V4L2Decoder::onVideoFrameReady, mWeakThis))) {
+            ALOGV("%s(): Previous callback is running, ignore.", __func__);
+        }
         return;
     }
 
@@ -861,6 +926,12 @@ void V4L2Decoder::onVideoFrameReady(
     std::unique_ptr<VideoFrame> frame;
     uint32_t blockId;
     std::tie(frame, blockId) = std::move(*frameWithBlockId);
+
+    if (mTiled) {
+        mTiledTarget = std::move(frame);
+        outputTiledFrames();
+        return;
+    }
 
     std::optional<V4L2WritableBufferRef> outputBuffer;
     // Find the V4L2 buffer that is associated with this block.
@@ -915,6 +986,109 @@ void V4L2Decoder::onVideoFrameReady(
     mFrameAtDevice.insert(std::make_pair(v4l2Id, std::move(frame)));
 
     tryFetchVideoFrame();
+}
+
+bool V4L2Decoder::startTiledOutput() {
+    ALOGV("%s()", __func__);
+    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+
+    const std::optional<struct v4l2_format> format = getFormatInfo();
+    if (!format) return false;
+    for (size_t i = 0; i < std::size(mTiledSizes); i++) {
+        mTiledSizes[i] = format->fmt.pix_mp.plane_fmt[i].sizeimage;
+    }
+
+    mTiledFds.clear();
+    for (size_t i = 0; i < mOutputQueue->allocatedBuffersCount(); i++) {
+        mTiledFds.push_back(mDevice->getDmabufsForV4L2Buffer(i, std::size(mTiledSizes),
+                                                             V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE));
+        if (mTiledFds.back().empty()) {
+            ALOGE("Failed to export tiled buffer %zu", i);
+            return false;
+        }
+    }
+
+    return queueTiledBuffers();
+}
+
+bool V4L2Decoder::canChangeTiledResolution() const {
+    // The buffers of the old resolution go with it, and a flush may have dropped the header of the
+    // new one: the device waits for the next one to tell the format then.
+    return mTiledBuffers.empty() && mInputQueue->queuedBuffersCount() > 0;
+}
+
+bool V4L2Decoder::queueTiledBuffers() {
+    while (auto buffer = mOutputQueue->getFreeBuffer()) {
+        if (!std::move(*buffer).queueMMap()) {
+            ALOGE("Failed to QBUF a tiled buffer.");
+            return false;
+        }
+    }
+    return true;
+}
+
+void V4L2Decoder::outputTiledFrames() {
+    ATRACE_CALL();
+    ALOG_ASSERT(mTaskRunner->RunsTasksInCurrentSequence());
+
+    while (!mTiledBuffers.empty()) {
+        const V4L2ReadableBufferRef& buffer = mTiledBuffers.front();
+        const bool isLast = buffer->isLast();
+
+        if (buffer->getPlaneBytesUsed(0) > 0) {
+            if (!mTiledTarget) break;
+
+            if (!copyTiledFrame(buffer, mTiledTarget.get())) {
+                onError();
+                return;
+            }
+            mTiledTarget->setBitstreamId(static_cast<int32_t>(buffer->getTimeStamp().tv_sec));
+            mTiledTarget->setVisibleRect(mVisibleRect);
+            mOutputCb.Run(std::move(mTiledTarget));
+        }
+
+        mTiledBuffers.pop();
+        if (!queueTiledBuffers()) {
+            onError();
+            return;
+        }
+
+        if (mDrainCb && isLast) {
+            ALOGV("All buffers are drained.");
+            sendV4L2DecoderCmd(true);
+            std::move(mDrainCb).Run(VideoDecoder::DecodeStatus::kOk);
+            setState(State::Idle);
+        }
+    }
+
+    if (mTiledChange && canChangeTiledResolution()) {
+        mTiledChange = false;
+        if (!changeResolution()) onError();
+        return;
+    }
+
+    if (!mTiledTarget && mVideoFramePool) tryFetchVideoFrame();
+}
+
+bool V4L2Decoder::copyTiledFrame(const V4L2ReadableBufferRef& buffer, VideoFrame* frame) {
+    ATRACE_CALL();
+
+    if (!mGpuConverter) {
+        mGpuConverter = GpuConverter::create();
+        if (!mGpuConverter) return false;
+    }
+
+    // The same for all of the frames of a pool.
+    if (!mTiledLayout) mTiledLayout = frame->getLayout();
+    if (!mTiledLayout) return false;
+
+    const std::vector<::base::ScopedFD>& tiles = mTiledFds[buffer->bufferId()];
+    const int fd = frame->getFDs()[0];
+    return mGpuConverter->convertTilesToNv12(
+            tiles[0].get(), mTiledSizes[0], tiles[1].get(), mTiledSizes[1],
+            {fd, 0, mTiledLayout->stride},
+            {fd, mTiledLayout->chromaOffset, mTiledLayout->stride},
+            mCodedSize.getWidth(), mCodedSize.getHeight());
 }
 
 std::optional<size_t> V4L2Decoder::getNumOutputBuffers() {

@@ -19,6 +19,7 @@
 #include <ui/Rect.h>
 #include <ui/Size.h>
 #include <v4l2_codec2/common/Fourcc.h>
+#include <v4l2_codec2/common/GpuConverter.h>
 #include <v4l2_codec2/common/VideoTypes.h>
 #include <v4l2_codec2/components/VideoDecoder.h>
 #include <v4l2_codec2/components/VideoFrame.h>
@@ -34,6 +35,9 @@ constexpr std::initializer_list<uint32_t> kSupportedOutputFourccs = {
         Fourcc::YU12, Fourcc::YV12, Fourcc::YM12, Fourcc::YM21,
         Fourcc::NV12, Fourcc::NV21, Fourcc::NM12, Fourcc::NM21,
 };
+
+// The tiles of the Samsung MFC v5, which has no other output. Nothing else in Android knows them.
+constexpr uint32_t kTiledOutputFourcc = V4L2_PIX_FMT_NV12MT;
 
 class V4L2Decoder : public VideoDecoder {
 public:
@@ -91,6 +95,14 @@ private:
 
     void tryFetchVideoFrame();
     void onVideoFrameReady(std::optional<VideoFramePool::FrameWithBlockId> frameWithBlockId);
+
+    // For devices with tiled output only: the device decodes to buffers of its own, that go back to
+    // it as soon as they are copied to a frame of |mVideoFramePool|.
+    bool startTiledOutput();
+    bool canChangeTiledResolution() const;
+    bool queueTiledBuffers();
+    void outputTiledFrames();
+    bool copyTiledFrame(const V4L2ReadableBufferRef& buffer, VideoFrame* frame);
 
     std::optional<size_t> getNumOutputBuffers();
     std::optional<struct v4l2_format> getFormatInfo();
@@ -151,6 +163,20 @@ private:
     // buffers. This maintains an association between a block ID and a specific
     // V4L2 buffer index.
     std::map<size_t, size_t> mBlockIdToV4L2Id;
+
+    // Whether the output of the device is tiled.
+    bool mTiled = false;
+    // The planes of each of the tiled buffers.
+    std::vector<std::vector<::base::ScopedFD>> mTiledFds;
+    uint32_t mTiledSizes[2] = {};
+    // The decoded buffers that wait for a frame, in order. The last one of a stream may be empty.
+    std::queue<V4L2ReadableBufferRef> mTiledBuffers;
+    // The next frame of |mVideoFramePool| to copy to.
+    std::unique_ptr<VideoFrame> mTiledTarget;
+    std::optional<VideoFrame::Layout> mTiledLayout;
+    // The resolution changes after the frames in |mTiledBuffers|.
+    bool mTiledChange = false;
+    std::unique_ptr<GpuConverter> mGpuConverter;
 
     State mState = State::Idle;
 

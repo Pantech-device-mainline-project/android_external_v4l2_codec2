@@ -9,6 +9,9 @@
 
 #include <C2AllocatorGralloc.h>
 #include <log/log.h>
+#include <ui/GraphicBuffer.h>
+#include <ui/GraphicBufferMapper.h>
+#include <ui/GraphicTypes.h>
 
 namespace android {
 
@@ -32,6 +35,33 @@ VideoFrame::~VideoFrame() = default;
 
 const std::vector<int>& VideoFrame::getFDs() const {
     return mFds;
+}
+
+std::optional<VideoFrame::Layout> VideoFrame::getLayout() const {
+    uint32_t width, height, format, stride, igbpSlot, generation;
+    uint64_t usage, igbpId;
+    _UnwrapNativeCodec2GrallocMetadata(mGraphicBlock->handle(), &width, &height, &format, &usage,
+                                       &stride, &generation, &igbpId, &igbpSlot);
+
+    native_handle_t* const handle = UnwrapNativeCodec2GrallocHandle(mGraphicBlock->handle());
+    sp<GraphicBuffer> buffer = new GraphicBuffer(handle, GraphicBuffer::CLONE_HANDLE, width, height,
+                                                 format, 1, usage, stride);
+    native_handle_delete(handle);
+    if (buffer->initCheck() != NO_ERROR) {
+        ALOGE("Failed to import a buffer");
+        return std::nullopt;
+    }
+
+    std::vector<ui::PlaneLayout> planes;
+    if (GraphicBufferMapper::get().getPlaneLayouts(buffer->handle, &planes) != NO_ERROR ||
+        planes.size() != 2 || planes[0].offsetInBytes != 0 ||
+        planes[0].strideInBytes != planes[1].strideInBytes) {
+        ALOGE("The buffer is not NV12");
+        return std::nullopt;
+    }
+
+    return Layout{static_cast<uint32_t>(planes[0].strideInBytes),
+                  static_cast<uint32_t>(planes[1].offsetInBytes)};
 }
 
 void VideoFrame::setVisibleRect(const Rect& visibleRect) {

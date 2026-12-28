@@ -6,6 +6,7 @@
 #define ANDROID_V4L2_CODEC2_COMPONENTS_VIDEO_FRAME_H
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <C2Buffer.h>
@@ -21,8 +22,16 @@ public:
     static std::unique_ptr<VideoFrame> Create(std::shared_ptr<C2GraphicBlock> block);
     ~VideoFrame();
 
+    struct Layout {
+        uint32_t stride;
+        uint32_t chromaOffset;
+    };
+
     // Return the file descriptors of the corresponding buffer.
     const std::vector<int>& getFDs() const;
+
+    // Return where the planes of an NV12 buffer are.
+    std::optional<Layout> getLayout() const;
 
     // Getter and setter of the visible rectangle.
     void setVisibleRect(const Rect& visibleRect);
