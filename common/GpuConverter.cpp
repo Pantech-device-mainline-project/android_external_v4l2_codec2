@@ -68,6 +68,26 @@ const char kFragmentShaderUV[] =
         "    gl_FragColor = vec4(u, v, 0.0, 1.0);\n"
         "}\n";
 
+// Copies the bytes of tiles of 64x32 of them, four at a time: a pixel is four bytes, and each row
+// of the texture has the 32 lines of one tile behind each other. In memory, the tiles follow a
+// path that goes through two rows of them at once: two tiles of the upper row, four of the lower
+// one, four of the upper one and so on. The last row, if there is an odd number, is in order.
+const char kFragmentShaderTiles[] =
+        "precision highp float;\n"
+        "uniform sampler2D tex;\n"
+        "uniform vec3 tiles;\n"  // in a row, rows, in the texture
+        "void main() {\n"
+        "    vec2 p = floor(gl_FragCoord.xy);\n"
+        "    vec2 t = floor(p / vec2(16.0, 32.0));\n"
+        "    vec2 q = p - t * vec2(16.0, 32.0);\n"
+        "    float lower = mod(t.y, 2.0);\n"
+        "    float upper = t.y + 1.0 < tiles.y ? floor((t.x + 2.0) / 4.0) * 4.0 : 0.0;\n"
+        "    float jump = lower > 0.5 ? floor(t.x / 4.0) * 4.0 + 2.0 : upper;\n"
+        "    float tile = t.x + (t.y - lower) * tiles.x + jump;\n"
+        "    gl_FragColor = texture2D(tex, vec2((q.y * 16.0 + q.x + 0.5) / 512.0,\n"
+        "                                       (tile + 0.5) / tiles.z));\n"
+        "}\n";
+
 GLuint compileShader(GLenum type, const char* source) {
     GLuint shader = glCreateShader(type);
     glShaderSource(shader, 1, &source, nullptr);
@@ -168,7 +188,7 @@ bool GpuConverter::initialize() {
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
 
-    ALOGI("Converting RGBA to NV12 on the GPU (%s)", glGetString(GL_RENDERER));
+    ALOGI("Converting to NV12 on the GPU (%s)", glGetString(GL_RENDERER));
     return true;
 }
 
@@ -180,6 +200,8 @@ GpuConverter::~GpuConverter() {
         glDeleteTextures(1, &mSrcTexture);
         if (mProgramY) glDeleteProgram(mProgramY);
         if (mProgramUV) glDeleteProgram(mProgramUV);
+        if (mProgramTiles) glDeleteProgram(mProgramTiles);
+        if (mTilesTexture) glDeleteTextures(1, &mTilesTexture);
         eglMakeCurrent(mDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         eglDestroyContext(mDisplay, mContext);
     }
@@ -281,6 +303,74 @@ bool GpuConverter::convertRgbaToNv12(const Plane& src, uint32_t srcWidth, uint32
     }
     if (srcImage != EGL_NO_IMAGE_KHR) eglDestroyImageKHR(mDisplay, srcImage);
     return ok;
+}
+
+bool GpuConverter::drawTiles(int fd, uint32_t size, const Plane& plane, uint32_t width,
+                             uint32_t height) {
+    constexpr uint32_t kTileWidth = 64;
+    constexpr uint32_t kTileHeight = 32;
+    constexpr uint32_t kTileSize = kTileWidth * kTileHeight;
+    const uint32_t tilesInRow = width / kTileWidth;
+    const uint32_t rows = (height + kTileHeight - 1) / kTileHeight;
+    const uint32_t tiles = tilesInRow * rows;
+
+    if (width % (2 * kTileWidth) || size < tiles * kTileSize) {
+        ALOGE("%u bytes are not the tiles of %ux%u", size, width, height);
+        return false;
+    }
+
+    void* source = importImage({fd, 0, kTileSize}, kDrmFormatAbgr8888, kTileSize / 4, tiles);
+    if (source == EGL_NO_IMAGE_KHR) return false;
+    void* target = importImage(plane, kDrmFormatAbgr8888, width / 4, height);
+    if (target == EGL_NO_IMAGE_KHR) {
+        eglDestroyImageKHR(mDisplay, source);
+        return false;
+    }
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, mDstTexture);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, static_cast<GLeglImageOES>(target));
+    glBindFramebuffer(GL_FRAMEBUFFER, mFramebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mDstTexture, 0);
+    const bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (ok) {
+        glBindTexture(GL_TEXTURE_2D, mTilesTexture);
+        glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, static_cast<GLeglImageOES>(source));
+        glViewport(0, 0, width / 4, height);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(mProgramTiles);
+        glUniform3f(mTilesLocation, tilesInRow, rows, tiles);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    } else {
+        ALOGE("Cannot render into the %ux%u output plane", width, height);
+    }
+    eglDestroyImageKHR(mDisplay, target);
+    eglDestroyImageKHR(mDisplay, source);
+    return ok;
+}
+
+bool GpuConverter::convertTilesToNv12(int tiledYFd, uint32_t tiledYSize, int tiledUVFd,
+                                      uint32_t tiledUVSize, const Plane& dstY, const Plane& dstUV,
+                                      uint32_t width, uint32_t height) {
+    if (!mProgramTiles) {
+        mProgramTiles = linkProgram(kFragmentShaderTiles);
+        if (!mProgramTiles) return false;
+        mTilesLocation = glGetUniformLocation(mProgramTiles, "tiles");
+
+        glGenTextures(1, &mTilesTexture);
+        glBindTexture(GL_TEXTURE_2D, mTilesTexture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
+    const bool ok = drawTiles(tiledYFd, tiledYSize, dstY, width, height) &&
+                    drawTiles(tiledUVFd, tiledUVSize, dstUV, width, height / 2);
+    // The decoder writes to the tiles again as soon as it gets them back.
+    glFinish();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return glGetError() == GL_NO_ERROR && ok;
 }
 
 }  // namespace android
