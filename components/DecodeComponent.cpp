@@ -247,6 +247,7 @@ void DecodeComponent::stopTask() {
 
     reportAbandonedWorks();
     mIsDraining = false;
+    mOutputSize = std::nullopt;
 
     releaseTask();
 }
@@ -539,6 +540,15 @@ void DecodeComponent::onOutputFrameReady(std::unique_ptr<VideoFrame> frame) {
     if (mCurrentColorAspects) {
         buffer->setInfo(mCurrentColorAspects);
     }
+
+    // The framework takes the size of the frames from here, not from the buffers.
+    const C2Rect crop = buffer->data().graphicBlocks().front().crop();
+    const ui::Size outputSize(crop.width, crop.height);
+    if (mOutputSize != outputSize) {
+        mOutputSize = outputSize;
+        C2StreamPictureSizeInfo::output size(0u, crop.width, crop.height);
+        work->worklets.front()->output.configUpdate.push_back(C2Param::Copy(size));
+    }
     work->worklets.front()->output.buffers.emplace_back(std::move(buffer));
 
     // Check no-show frame by timestamps for VP8/VP9 cases before reporting the current work.
@@ -712,6 +722,9 @@ void DecodeComponent::flushTask() {
 
     // Pending EOS work will be abandoned here due to component flush if any.
     mIsDraining = false;
+
+    // The work that told the size may be among those dropped.
+    mOutputSize = std::nullopt;
 }
 
 void DecodeComponent::reportAbandonedWorks() {

@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 #include <C2Component.h>
 #include <C2ComponentFactory.h>
@@ -16,6 +17,7 @@
 #include <base/sequenced_task_runner.h>
 #include <base/synchronization/waitable_event.h>
 #include <base/threading/thread.h>
+#include <ui/Size.h>
 
 #include <v4l2_codec2/components/DecodeInterface.h>
 #include <v4l2_codec2/components/VideoDecoder.h>
@@ -111,6 +113,9 @@ protected:
     // The bitstream ID of the works that output frames have been returned from |mDecoder|.
     // The order is display order.
     std::queue<int32_t> mOutputBitstreamIds;
+
+    // The size of the frames the client was told, none before the first one.
+    std::optional<ui::Size> mOutputSize;
 
     // Set to true when decoding the protected playback.
     bool mIsSecure = false;
