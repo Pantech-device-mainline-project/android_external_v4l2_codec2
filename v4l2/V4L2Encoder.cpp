@@ -659,6 +659,12 @@ bool V4L2Encoder::configureH264(C2Config::profile_t outputProfile,
     // Set H.264 output level. Use Level 4.0 as fallback default.
     int32_t h264Level =
             static_cast<int32_t>(outputH264Level.value_or(V4L2_MPEG_VIDEO_H264_LEVEL_4_0));
+    // A level above the highest of the device would have it refuse all of these controls.
+    struct v4l2_queryctrl levelCtrl = {};
+    levelCtrl.id = V4L2_CID_MPEG_VIDEO_H264_LEVEL;
+    if (mDevice->ioctl(VIDIOC_QUERYCTRL, &levelCtrl) == 0) {
+        h264Level = std::min(h264Level, levelCtrl.maximum);
+    }
     h264Ctrls.emplace_back(V4L2_CID_MPEG_VIDEO_H264_LEVEL, h264Level);
 
     // Ask not to put SPS and PPS into separate bitstream buffers.
@@ -667,6 +673,15 @@ bool V4L2Encoder::configureH264(C2Config::profile_t outputProfile,
 
     // Ignore return value as these controls are optional.
     mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG, std::move(h264Ctrls));
+
+    // The rate control of the Samsung MFC goes down to the lowest quantization parameter on a still
+    // picture, and starves the frames that follow a change to make up for the bits that took.
+    if (mDevice->isCtrlExposed(V4L2_CID_MPEG_MFC51_VIDEO_RC_REACTION_COEFF)) {
+        mDevice->setExtCtrls(V4L2_CTRL_CLASS_MPEG,
+                             {V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_H264_I_FRAME_QP, 20),
+                              V4L2ExtCtrl(V4L2_CID_MPEG_VIDEO_H264_MIN_QP, 12),
+                              V4L2ExtCtrl(V4L2_CID_MPEG_MFC51_VIDEO_RC_REACTION_COEFF, 6)});
+    }
 
     return true;
 }
