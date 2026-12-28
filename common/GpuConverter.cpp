@@ -34,9 +34,11 @@ constexpr uint32_t kDrmFormatGr88 = fourcc('G', 'R', '8', '8');
 
 const char kVertexShader[] =
         "attribute vec2 position;\n"
+        "uniform vec2 rows;\n"
         "varying vec2 texCoord;\n"
         "void main() {\n"
         "    texCoord = position * 0.5 + 0.5;\n"
+        "    texCoord.y = texCoord.y * rows.x + rows.y;\n"
         "    gl_Position = vec4(position, 0.0, 1.0);\n"
         "}\n";
 
@@ -148,6 +150,8 @@ bool GpuConverter::initialize() {
     mProgramY = linkProgram(kFragmentShaderY);
     mProgramUV = linkProgram(kFragmentShaderUV);
     if (!mProgramY || !mProgramUV) return false;
+    mRowsY = glGetUniformLocation(mProgramY, "rows");
+    mRowsUV = glGetUniformLocation(mProgramUV, "rows");
 
     glGenTextures(1, &mSrcTexture);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, mSrcTexture);
@@ -207,23 +211,42 @@ void* GpuConverter::importImage(const Plane& plane, uint32_t format, uint32_t wi
     return image;
 }
 
-bool GpuConverter::drawInto(void* image, uint32_t program, uint32_t width, uint32_t height) {
+bool GpuConverter::drawPlane(const Plane& plane, uint32_t fourcc, uint32_t pixelSize,
+                             uint32_t program, int32_t rowsLocation, uint32_t width,
+                             uint32_t height) {
+    constexpr uint32_t kPitchAlignment = 64;
+    uint32_t rows = 1;
+    while (plane.stride * rows % kPitchAlignment && rows < kPitchAlignment) rows *= 2;
+    const uint32_t pitch = plane.stride / pixelSize;
+    const uint32_t imageHeight = (height + rows - 1) / rows;
+    const Plane target = {plane.fd, plane.offset, plane.stride * rows};
+
+    void* image = importImage(target, fourcc, rows > 1 ? pitch * rows : width, imageHeight);
+    if (image == EGL_NO_IMAGE_KHR) return false;
+
     glBindTexture(GL_TEXTURE_2D, mDstTexture);
     glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, static_cast<GLeglImageOES>(image));
     glBindFramebuffer(GL_FRAMEBUFFER, mFramebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, mDstTexture, 0);
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    const bool ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (ok) {
+        // The draws cover all of the plane: clearing first spares loading the old contents in.
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(program);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, mSrcTexture);
+        for (uint32_t row = 0; row < rows; row++) {
+            // Each |rows|th row of the picture, from |row| on, side by side with the others.
+            glViewport(row * pitch, 0, width, imageHeight);
+            glUniform2f(rowsLocation, static_cast<float>(rows * imageHeight) / height,
+                        (row + 0.5f - rows * 0.5f) / height);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+    } else {
         ALOGE("Cannot render into the %ux%u output plane", width, height);
-        return false;
     }
-    glViewport(0, 0, width, height);
-    // The draw covers all of the plane: clearing first spares loading the old contents in.
-    glClear(GL_COLOR_BUFFER_BIT);
-    glUseProgram(program);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_EXTERNAL_OES, mSrcTexture);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    return true;
+    eglDestroyImageKHR(mDisplay, image);
+    return ok;
 }
 
 bool GpuConverter::convertRgbaToNv12(const Plane& src, uint32_t srcWidth, uint32_t srcHeight,
@@ -231,15 +254,12 @@ bool GpuConverter::convertRgbaToNv12(const Plane& src, uint32_t srcWidth, uint32
                                      uint32_t height, int* fenceFd) {
     if (fenceFd) *fenceFd = -1;
     void* srcImage = importImage(src, kDrmFormatAbgr8888, srcWidth, srcHeight);
-    void* yImage = importImage(dstY, kDrmFormatR8, width, height);
-    void* uvImage = importImage(dstUV, kDrmFormatGr88, width / 2, height / 2);
-    bool ok = srcImage != EGL_NO_IMAGE_KHR && yImage != EGL_NO_IMAGE_KHR &&
-              uvImage != EGL_NO_IMAGE_KHR;
+    bool ok = srcImage != EGL_NO_IMAGE_KHR;
     if (ok) {
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, mSrcTexture);
         glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, static_cast<GLeglImageOES>(srcImage));
-        ok = drawInto(yImage, mProgramY, width, height) &&
-             drawInto(uvImage, mProgramUV, width / 2, height / 2);
+        ok = drawPlane(dstY, kDrmFormatR8, 1, mProgramY, mRowsY, width, height) &&
+             drawPlane(dstUV, kDrmFormatGr88, 2, mProgramUV, mRowsUV, width / 2, height / 2);
         // The encoder must not read the planes before the GPU is done: hand out a fence for that,
         // or wait here.
         bool waited = false;
@@ -260,8 +280,6 @@ bool GpuConverter::convertRgbaToNv12(const Plane& src, uint32_t srcWidth, uint32
         if (glGetError() != GL_NO_ERROR) ok = false;
     }
     if (srcImage != EGL_NO_IMAGE_KHR) eglDestroyImageKHR(mDisplay, srcImage);
-    if (yImage != EGL_NO_IMAGE_KHR) eglDestroyImageKHR(mDisplay, yImage);
-    if (uvImage != EGL_NO_IMAGE_KHR) eglDestroyImageKHR(mDisplay, uvImage);
     return ok;
 }
 

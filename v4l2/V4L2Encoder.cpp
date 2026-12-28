@@ -210,6 +210,10 @@ VideoPixelFormat V4L2Encoder::inputFormat() const {
     return mInputLayout ? mInputLayout.value().mFormat : VideoPixelFormat::UNKNOWN;
 }
 
+uint32_t V4L2Encoder::inputStride() const {
+    return mInputLayout ? mInputLayout.value().mPlanes[0].mStride : 0;
+}
+
 bool V4L2Encoder::initialize(C2Config::profile_t outputProfile, std::optional<uint8_t> level,
                              const ui::Size& visibleSize, uint32_t stride, uint32_t keyFramePeriod,
                              C2Config::bitrate_mode_t bitrateMode, uint32_t bitrate,

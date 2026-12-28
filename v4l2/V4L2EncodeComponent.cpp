@@ -118,6 +118,10 @@ bool V4L2EncodeComponent::initializeEncoder() {
         return false;
     }
 
+    // A device that takes no other stride than its own gets its input copied.
+    uint32_t inputStride = mEncoder->inputStride();
+    mConvertStride = (inputStride && inputStride != *stride) ? inputStride : 0;
+
     return true;
 }
 

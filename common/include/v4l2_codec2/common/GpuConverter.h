@@ -40,13 +40,18 @@ private:
     bool initialize();
     // EGL and GL objects, kept opaque here so users need no EGL headers.
     void* importImage(const Plane& plane, uint32_t fourcc, uint32_t width, uint32_t height);
-    bool drawInto(void* image, uint32_t program, uint32_t width, uint32_t height);
+    // Draws the |width|x|height| pixels of |pixelSize| bytes of |plane|. The GPU renders to strides
+    // that are a multiple of 64 bytes only: for others, a number of rows is taken for a single one.
+    bool drawPlane(const Plane& plane, uint32_t fourcc, uint32_t pixelSize, uint32_t program,
+                   int32_t rowsLocation, uint32_t width, uint32_t height);
 
     void* mDisplay = nullptr;
     void* mContext = nullptr;
     void* mSurface = nullptr;
     uint32_t mProgramY = 0;
     uint32_t mProgramUV = 0;
+    int32_t mRowsY = -1;
+    int32_t mRowsUV = -1;
     uint32_t mSrcTexture = 0;
     uint32_t mDstTexture = 0;
     uint32_t mFramebuffer = 0;

@@ -95,13 +95,19 @@ std::unique_ptr<ImplDefinedToRGBXMap> ImplDefinedToRGBXMap::create(
 std::unique_ptr<FormatConverter> FormatConverter::create(VideoPixelFormat outFormat,
                                                          const ui::Size& visibleSize,
                                                          uint32_t inputCount,
-                                                         const ui::Size& codedSize) {
+                                                         const ui::Size& codedSize,
+                                                         uint32_t stride) {
+    if (stride && outFormat != VideoPixelFormat::NV12) {
+        ALOGE("A stride of its own is for NV12 only");
+        return nullptr;
+    }
     if (outFormat != VideoPixelFormat::I420 && outFormat != VideoPixelFormat::NV12) {
         ALOGE("Unsupported output format: %d", static_cast<int32_t>(outFormat));
         return nullptr;
     }
 
     std::unique_ptr<FormatConverter> converter(new FormatConverter);
+    converter->mStride = stride;
     if (converter->initialize(outFormat, visibleSize, inputCount, codedSize) != C2_OK) {
         ALOGE("Failed to initialize FormatConverter");
         return nullptr;
@@ -133,6 +139,14 @@ c2_status_t FormatConverter::initialize(VideoPixelFormat outFormat, const ui::Si
     }
 
     return C2_OK;
+}
+
+std::vector<VideoFramePlane> FormatConverter::outputLayout() const {
+    // Devices want the planes aligned, to 2 KiB for the Samsung MFC.
+    constexpr uint32_t kPlaneAlignment = 4096;
+    const uint32_t height = (mCodedSize.height + 15) & ~15;
+    const uint32_t offset = (mStride * height + kPlaneAlignment - 1) & ~(kPlaneAlignment - 1);
+    return {{mStride, 0u, mStride * height}, {mStride, offset, mStride * height / 2}};
 }
 
 c2_status_t FormatConverter::allocateBuffers(uint32_t count) {
@@ -212,7 +226,7 @@ c2_status_t FormatConverter::convertBlock(uint64_t frameIndex,
         return C2_CORRUPTED;
     }
 
-    if (inputFormat == mOutFormat) {
+    if (inputFormat == mOutFormat && !mStride) {
         ALOGV("Zero-Copy is applied");
         mGraphicBlocks.emplace_back(new BlockEntry(frameIndex));
         *convertedBlock = inputBlock;
@@ -233,10 +247,22 @@ c2_status_t FormatConverter::convertBlock(uint64_t frameIndex,
     uint8_t* dstU = outputView.data()[C2PlanarLayout::PLANE_V];   // only for I420
     uint8_t* dstV = outputView.data()[C2PlanarLayout::PLANE_U];   // only for I420
     uint8_t* dstUV = outputView.data()[C2PlanarLayout::PLANE_U];  // only for NV12
-    const int dstStrideY = outputLayout.planes[C2PlanarLayout::PLANE_Y].rowInc;
+    int dstStrideY = outputLayout.planes[C2PlanarLayout::PLANE_Y].rowInc;
     const int dstStrideU = outputLayout.planes[C2PlanarLayout::PLANE_V].rowInc;   // only for I420
     const int dstStrideV = outputLayout.planes[C2PlanarLayout::PLANE_U].rowInc;   // only for I420
-    const int dstStrideUV = outputLayout.planes[C2PlanarLayout::PLANE_U].rowInc;  // only for NV12
+    int dstStrideUV = outputLayout.planes[C2PlanarLayout::PLANE_U].rowInc;        // only for NV12
+
+    if (mStride) {
+        const std::vector<VideoFramePlane> planes = this->outputLayout();
+        const size_t blockSize = static_cast<size_t>(dstUV - dstY) / 2 * 3;
+        if (planes[1].mOffset + planes[1].mSize > blockSize) {
+            ALOGE("Frames of %s with a stride of %u do not fit in blocks of %zu bytes",
+                  toString(mCodedSize).c_str(), mStride, blockSize);
+            return C2_CORRUPTED;
+        }
+        dstUV = dstY + planes[1].mOffset;
+        dstStrideY = dstStrideUV = static_cast<int>(mStride);
+    }
 
     if (inputLayout.type == C2PlanarLayout::TYPE_YUV) {
         const uint8_t* srcY = inputView.data()[C2PlanarLayout::PLANE_Y];
@@ -256,6 +282,12 @@ c2_status_t FormatConverter::convertBlock(uint64_t frameIndex,
             libyuv::I420ToNV12(srcY, srcStrideY, srcU, srcStrideU, srcV, srcStrideV, dstY,
                                dstStrideY, dstUV, dstStrideUV, mVisibleSize.width,
                                mVisibleSize.height);
+            break;
+        case convertMap(VideoPixelFormat::NV12, VideoPixelFormat::NV12):
+            libyuv::CopyPlane(srcY, srcStrideY, dstY, dstStrideY, mVisibleSize.width,
+                              mVisibleSize.height);
+            libyuv::CopyPlane(srcU, srcStrideU, dstUV, dstStrideUV, mVisibleSize.width,
+                              mVisibleSize.height / 2);
             break;
         case convertMap(VideoPixelFormat::NV12, VideoPixelFormat::I420):
             libyuv::NV12ToI420(srcY, srcStrideY, srcU, srcStrideU, dstY, dstStrideY, dstU,

@@ -465,14 +465,19 @@ void EncodeComponent::queueTask(std::unique_ptr<C2Work> work) {
             reportError(C2_CORRUPTED);
             return;
         }
-        if (mEncoder->inputFormat() != format) {
+        if (mEncoder->inputFormat() != format || mConvertStride) {
             ALOG_ASSERT(!mInputFormatConverter);
             ALOGI("Converting %s input frames to %s",
                   videoPixelFormatToString(format).c_str(),
                   videoPixelFormatToString(mEncoder->inputFormat()).c_str());
+            // The coded size comes from the size of the buffers of the device, whose rounding can
+            // make for an odd height. With a stride of our own the height is ours to choose too.
+            ui::Size codedSize = mEncoder->codedSize();
+            if (mConvertStride) codedSize.height = (mEncoder->visibleSize().height + 15) & ~15;
             mInputFormatConverter =
                     FormatConverter::create(mEncoder->inputFormat(), mEncoder->visibleSize(),
-                                            VideoEncoder::kInputBufferCount, mEncoder->codedSize());
+                                            VideoEncoder::kInputBufferCount, codedSize,
+                                            mConvertStride);
             if (!mInputFormatConverter) {
                 ALOGE("Failed to created input format convertor");
                 reportError(C2_CORRUPTED);
@@ -795,6 +800,9 @@ bool EncodeComponent::encode(C2ConstGraphicBlock block, uint64_t index, int64_t 
         }
         mInputPixelFormat = format;
         mInputLayout = std::move(*inputLayout);
+        if (mInputFormatConverter && mConvertStride) {
+            mInputLayout = mInputFormatConverter->outputLayout();
+        }
     }
 
     // Dynamically adjust framerate based on the frame's timestamp if required.

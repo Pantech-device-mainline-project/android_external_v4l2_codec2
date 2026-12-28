@@ -14,6 +14,7 @@
 #include <utils/StrongPointer.h>
 
 #include <v4l2_codec2/common/GpuConverter.h>
+#include <v4l2_codec2/common/Common.h>
 #include <v4l2_codec2/common/VideoPixelFormat.h>
 
 namespace android {
@@ -51,10 +52,11 @@ public:
     FormatConverter& operator=(const FormatConverter&) = delete;
 
     // Create FormatConverter instance and initialize it, nullptr will be returned on
-    // initialization error.
+    // initialization error. Given |stride|, NV12 frames are laid out with it in the graphic blocks,
+    // as outputLayout() has it, instead of with the stride of the blocks.
     static std::unique_ptr<FormatConverter> create(VideoPixelFormat outFormat,
                                                    const ui::Size& visibleSize, uint32_t inputCount,
-                                                   const ui::Size& codedSize);
+                                                   const ui::Size& codedSize, uint32_t stride = 0);
 
     // Convert the |inputBlock| to the configured pixel format and return it as |convertedBlock|.
     // Returns the original block if no conversion is required. Given |fenceFd|, a conversion on
@@ -66,6 +68,8 @@ public:
     c2_status_t returnBlock(uint64_t frameIndex);
     // Check if there is available block for conversion.
     bool isReady() const { return !mAvailableQueue.empty(); }
+    // The layout of the converted frames if a stride was given to create().
+    std::vector<VideoFramePlane> outputLayout() const;
 
 private:
     // The constant used by BlockEntry to indicate no frame is associated with the BlockEntry.
@@ -120,6 +124,8 @@ private:
     ui::Size mVisibleSize;
     // The video frame coded size.
     ui::Size mCodedSize;
+    // The stride of the converted frames, 0 for that of the graphic blocks.
+    uint32_t mStride = 0;
 };
 
 }  // namespace android

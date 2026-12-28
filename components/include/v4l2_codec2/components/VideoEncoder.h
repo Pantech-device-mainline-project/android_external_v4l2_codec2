@@ -86,6 +86,8 @@ public:
     virtual VideoPixelFormat inputFormat() const = 0;
     virtual const ui::Size& visibleSize() const = 0;
     virtual const ui::Size& codedSize() const = 0;
+    // The stride of the luma plane the device reads the input frames with, 0 if it takes any.
+    virtual uint32_t inputStride() const = 0;
 };
 
 }  // namespace android

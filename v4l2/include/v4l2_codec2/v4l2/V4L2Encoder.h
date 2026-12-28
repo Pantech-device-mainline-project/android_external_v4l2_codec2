@@ -48,6 +48,7 @@ public:
     VideoPixelFormat inputFormat() const override;
     const ui::Size& visibleSize() const override { return mVisibleSize; }
     const ui::Size& codedSize() const override { return mInputCodedSize; }
+    uint32_t inputStride() const override;
 
 private:
     // Possible encoder states.
