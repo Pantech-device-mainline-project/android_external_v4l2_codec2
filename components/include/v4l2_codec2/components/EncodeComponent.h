@@ -173,6 +173,8 @@ protected:
     uint32_t mFramerate = 0;
     // The timestamp of the last frame encoded, used to dynamically adjust the framerate.
     std::optional<int64_t> mLastFrameTime;
+    // The time between the last two frames encoded in microseconds, 0 if not known.
+    int64_t mLastFrameInterval = 0;
 
     // Whether we need to extract and submit CSD (codec-specific data, e.g. H.264 SPS).
     bool mExtractCSD = false;

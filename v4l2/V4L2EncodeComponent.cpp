@@ -69,6 +69,7 @@ bool V4L2EncodeComponent::initializeEncoder() {
     ALOG_ASSERT(!mEncoder);
 
     mLastFrameTime = std::nullopt;
+    mLastFrameInterval = 0;
 
     // Get the requested profile and level.
     C2Config::profile_t outputProfile = mInterface->getOutputProfile();

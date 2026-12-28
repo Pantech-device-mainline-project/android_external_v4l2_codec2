@@ -800,10 +800,15 @@ bool EncodeComponent::encode(C2ConstGraphicBlock block, uint64_t index, int64_t 
     // Dynamically adjust framerate based on the frame's timestamp if required.
     constexpr int64_t kMaxFramerateDiff = 5;
     if (mLastFrameTime && (timestamp > *mLastFrameTime)) {
-        int64_t newFramerate = std::max(
-                static_cast<int64_t>(std::round(1000000.0 / (timestamp - *mLastFrameTime))),
-                static_cast<int64_t>(1LL));
-        if (abs(mFramerate - newFramerate) > kMaxFramerateDiff) {
+        const int64_t interval = timestamp - *mLastFrameTime;
+        int64_t newFramerate =
+                std::max(static_cast<int64_t>(std::round(1000000.0 / interval)),
+                         static_cast<int64_t>(1LL));
+        // A single long interval is a picture that did not change for a while, not a new framerate:
+        // the next frame would be given the bits of all that time, and those after it none.
+        const bool steady = mLastFrameInterval && interval < 2 * mLastFrameInterval;
+        mLastFrameInterval = interval;
+        if (steady && abs(mFramerate - newFramerate) > kMaxFramerateDiff) {
             ALOGV("Adjusting framerate to %" PRId64 " based on frame timestamps", newFramerate);
             mInterface->setFramerate(static_cast<uint32_t>(newFramerate));
         }
