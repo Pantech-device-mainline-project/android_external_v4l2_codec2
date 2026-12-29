@@ -61,6 +61,8 @@ protected:
     void releaseTask();
     void queueTask(std::unique_ptr<C2Work> work);
     void flushTask();
+    // Send the codec specific data to |mDecoder| again.
+    void resendCSD();
     void drainTask();
     void setListenerTask(const std::shared_ptr<Listener>& listener, ::base::WaitableEvent* done);
 
@@ -116,6 +118,14 @@ protected:
 
     // The size of the frames the client was told, none before the first one.
     std::optional<ui::Size> mOutputSize;
+
+    // The codec specific data of the stream. A flush before the first frame is out may discard it
+    // before the decoder has seen it, and the client does not always send it again.
+    std::vector<C2ConstLinearBlock> mCSDBlocks;
+    // Whether the last work was codec specific data, and more of it may follow.
+    bool mIsCollectingCSD = false;
+    // Whether a frame was output since the start.
+    bool mHasOutputFrame = false;
 
     // Set to true when decoding the protected playback.
     bool mIsSecure = false;

@@ -37,6 +37,9 @@
 namespace android {
 namespace {
 
+// The first of the bitstream IDs of codec specific data that is sent again.
+constexpr int32_t kFirstResentCSDId = 0x40000000;
+
 // Mask against 30 bits to avoid (undefined) wraparound on signed integer.
 int32_t frameIndexToBitstreamId(c2_cntr64_t frameIndex) {
     return static_cast<int32_t>(frameIndex.peeku() & 0x3FFFFFFF);
@@ -248,6 +251,9 @@ void DecodeComponent::stopTask() {
     reportAbandonedWorks();
     mIsDraining = false;
     mOutputSize = std::nullopt;
+    mCSDBlocks.clear();
+    mIsCollectingCSD = false;
+    mHasOutputFrame = false;
 
     releaseTask();
 }
@@ -456,10 +462,16 @@ void DecodeComponent::processCSDWork(const int32_t bitstreamId, const C2Work* wo
         }
     }
 
+    if (!mIsCollectingCSD) mCSDBlocks.clear();
+    mIsCollectingCSD = true;
+    mCSDBlocks.push_back(linearBlock);
+
     processWorkBuffer(bitstreamId, linearBlock);
 }
 
 void DecodeComponent::processWork(const int32_t bitstreamId, const C2Work* work) {
+    mIsCollectingCSD = false;
+
     // If input.buffers is not empty, the buffer should have meaningful content inside.
     C2ConstLinearBlock linearBlock = work->input.buffers.front()->data().linearBlocks().front();
     ALOG_ASSERT(linearBlock.size() > 0u, "Input buffer of work(%d) is empty.", bitstreamId);
@@ -520,6 +532,8 @@ void DecodeComponent::onDecodeDone(int32_t bitstreamId, VideoDecoder::DecodeStat
 void DecodeComponent::onOutputFrameReady(std::unique_ptr<VideoFrame> frame) {
     ALOGV("%s(bitstreamId=%d)", __func__, frame->getBitstreamId());
     ALOG_ASSERT(mDecoderTaskRunner->RunsTasksInCurrentSequence());
+
+    mHasOutputFrame = true;
 
     const int32_t bitstreamId = frame->getBitstreamId();
     auto it = mWorksAtDecoder.find(bitstreamId);
@@ -725,6 +739,20 @@ void DecodeComponent::flushTask() {
 
     // The work that told the size may be among those dropped.
     mOutputSize = std::nullopt;
+
+    if (!mHasOutputFrame) resendCSD();
+}
+
+void DecodeComponent::resendCSD() {
+    // Above the IDs of the works, see frameIndexToBitstreamId().
+    int32_t bitstreamId = kFirstResentCSDId;
+
+    mIsCollectingCSD = false;
+    for (const auto& block : mCSDBlocks) {
+        mDecoder->decode(std::make_unique<ConstBitstreamBuffer>(bitstreamId++, block,
+                                                                block.offset(), block.size()),
+                         ::base::BindOnce([](VideoDecoder::DecodeStatus) {}));
+    }
 }
 
 void DecodeComponent::reportAbandonedWorks() {
