@@ -1347,26 +1347,16 @@ C2Config::level_t V4L2Device::v4L2LevelToC2Level(VideoCodec codec, uint32_t leve
             return C2Config::LEVEL_AVC_4_2;
         case V4L2_MPEG_VIDEO_H264_LEVEL_5_0:
             return C2Config::LEVEL_AVC_5;
-#ifdef V4L2_MPEG_VIDEO_H264_LEVEL_5_1
         case V4L2_MPEG_VIDEO_H264_LEVEL_5_1:
             return C2Config::LEVEL_AVC_5_1;
-#endif
-#ifdef V4L2_MPEG_VIDEO_H264_LEVEL_5_2
         case V4L2_MPEG_VIDEO_H264_LEVEL_5_2:
             return C2Config::LEVEL_AVC_5_2;
-#endif
-#ifdef V4L2_MPEG_VIDEO_H264_LEVEL_6_0
         case V4L2_MPEG_VIDEO_H264_LEVEL_6_0:
             return C2Config::LEVEL_AVC_6;
-#endif
-#ifdef V4L2_MPEG_VIDEO_H264_LEVEL_6_1
         case V4L2_MPEG_VIDEO_H264_LEVEL_6_1:
             return C2Config::LEVEL_AVC_6_1;
-#endif
-#ifdef V4L2_MPEG_VIDEO_H264_LEVEL_6_2
         case V4L2_MPEG_VIDEO_H264_LEVEL_6_2:
             return C2Config::LEVEL_AVC_6_2;
-#endif
         }
         break;
     case VideoCodec::VP8:
