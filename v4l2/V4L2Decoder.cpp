@@ -330,6 +330,20 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
     const size_t numDeviceBuffers = *numOutputBuffers;
     *numOutputBuffers = std::max(*numOutputBuffers, minOutputBuffersCount);
 
+    // The driver refuses a new format while the queue still has buffers.
+    if (mOutputQueue->isStreaming()) {
+        mOutputQueue->streamoff();
+    }
+    if (mOutputQueue->allocatedBuffersCount() > 0) {
+        mOutputQueue->deallocateBuffers();
+    }
+
+    mFrameAtDevice.clear();
+    mBlockIdToV4L2Id.clear();
+    while (!mReuseFrameQueue.empty()) {
+        mReuseFrameQueue.pop();
+    }
+
     const ui::Size codedSize(format->fmt.pix_mp.width, format->fmt.pix_mp.height);
     if (!setupOutputFormat(codedSize)) {
         return false;
@@ -353,19 +367,6 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
     if (mTiled) {
         *numOutputBuffers = numDeviceBuffers;
         memory = V4L2_MEMORY_MMAP;
-    }
-
-    if (mOutputQueue->isStreaming()) {
-        mOutputQueue->streamoff();
-    }
-    if (mOutputQueue->allocatedBuffersCount() > 0) {
-        mOutputQueue->deallocateBuffers();
-    }
-
-    mFrameAtDevice.clear();
-    mBlockIdToV4L2Id.clear();
-    while (!mReuseFrameQueue.empty()) {
-        mReuseFrameQueue.pop();
     }
 
     const size_t adjustedNumOutputBuffers =
