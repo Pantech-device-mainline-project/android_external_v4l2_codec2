@@ -9,6 +9,8 @@
 #include <v4l2_codec2/components/DecodeComponent.h>
 
 #include <inttypes.h>
+
+#include <algorithm>
 #include <linux/videodev2.h>
 #include <stdint.h>
 
@@ -39,6 +41,10 @@ namespace {
 
 // The first of the bitstream IDs of codec specific data that is sent again.
 constexpr int32_t kFirstResentCSDId = 0x40000000;
+
+// The number of timestamps the frame rate is worked out from.
+constexpr size_t kFrameRateWindow = 16;
+constexpr uint64_t kMaxFrameRate = 240;
 
 // Mask against 30 bits to avoid (undefined) wraparound on signed integer.
 int32_t frameIndexToBitstreamId(c2_cntr64_t frameIndex) {
@@ -254,6 +260,8 @@ void DecodeComponent::stopTask() {
     mCSDBlocks.clear();
     mIsCollectingCSD = false;
     mHasOutputFrame = false;
+    mTimestamps.clear();
+    mFrameRate = 0;
 
     releaseTask();
 }
@@ -471,12 +479,45 @@ void DecodeComponent::processCSDWork(const int32_t bitstreamId, const C2Work* wo
 
 void DecodeComponent::processWork(const int32_t bitstreamId, const C2Work* work) {
     mIsCollectingCSD = false;
+    updateFrameRate(work->input.ordinal.timestamp.peekull());
 
     // If input.buffers is not empty, the buffer should have meaningful content inside.
     C2ConstLinearBlock linearBlock = work->input.buffers.front()->data().linearBlocks().front();
     ALOG_ASSERT(linearBlock.size() > 0u, "Input buffer of work(%d) is empty.", bitstreamId);
 
     processWorkBuffer(bitstreamId, linearBlock);
+}
+
+void DecodeComponent::updateFrameRate(uint64_t timestampUs) {
+    mTimestamps.push_back(timestampUs);
+    if (mTimestamps.size() < kFrameRateWindow) return;
+
+    // Frames come in decode order, and those shown between the last ones may still be missing.
+    std::sort(mTimestamps.begin(), mTimestamps.end());
+    std::vector<uint64_t> intervals;
+    for (size_t i = 1; i < mTimestamps.size(); i++) {
+        const uint64_t interval = mTimestamps[i] - mTimestamps[i - 1];
+        if (interval > 0) intervals.push_back(interval);
+    }
+    mTimestamps.clear();
+    if (intervals.empty()) return;
+
+    // Leave the gaps out, and average the rest as timestamps may be rounded to milliseconds.
+    std::sort(intervals.begin(), intervals.end());
+    const uint64_t maxInterval = intervals[intervals.size() / 2] * 3 / 2;
+    uint64_t sum = 0;
+    size_t count = 0;
+    for (const uint64_t interval : intervals) {
+        if (interval > maxInterval) break;
+        sum += interval;
+        count++;
+    }
+
+    const uint64_t frameRate =
+            std::clamp<uint64_t>((count * 1000000 + sum / 2) / sum, 1, kMaxFrameRate);
+    if (frameRate == mFrameRate) return;
+    mFrameRate = static_cast<uint32_t>(frameRate);
+    mDecoder->setFrameRate(mFrameRate);
 }
 
 void DecodeComponent::processWorkBuffer(const int32_t bitstreamId,
@@ -739,6 +780,8 @@ void DecodeComponent::flushTask() {
 
     // The work that told the size may be among those dropped.
     mOutputSize = std::nullopt;
+
+    mTimestamps.clear();
 
     if (!mHasOutputFrame) resendCSD();
 }

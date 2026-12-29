@@ -63,6 +63,8 @@ protected:
     void flushTask();
     // Send the codec specific data to |mDecoder| again.
     void resendCSD();
+    // Work out the frame rate from the timestamps of the works, and pass it to |mDecoder|.
+    void updateFrameRate(uint64_t timestampUs);
     void drainTask();
     void setListenerTask(const std::shared_ptr<Listener>& listener, ::base::WaitableEvent* done);
 
@@ -126,6 +128,11 @@ protected:
     bool mIsCollectingCSD = false;
     // Whether a frame was output since the start.
     bool mHasOutputFrame = false;
+
+    // The timestamps since the frame rate was last worked out, in decode order.
+    std::vector<uint64_t> mTimestamps;
+    // The frame rate |mDecoder| was told, 0 when none.
+    uint32_t mFrameRate = 0;
 
     // Set to true when decoding the protected playback.
     bool mIsSecure = false;
