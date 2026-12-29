@@ -149,6 +149,8 @@ private:
 
     ui::Size mCodedSize;
     Rect mVisibleRect;
+    // Set until the first frame of a resolution.
+    bool mFirstFrame = false;
 
     // Currently enqueued frame at the deocder device, mapped using V4L2 buffer ID.
     std::map<size_t, std::unique_ptr<VideoFrame>> mFrameAtDevice;

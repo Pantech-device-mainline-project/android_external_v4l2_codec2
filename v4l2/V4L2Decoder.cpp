@@ -355,6 +355,7 @@ bool V4L2Decoder::startOutputQueue(size_t minOutputBuffersCount, enum v4l2_memor
     }
     mCodedSize.set(adjustedFormat->fmt.pix_mp.width, adjustedFormat->fmt.pix_mp.height);
     mVisibleRect = getVisibleRect(mCodedSize);
+    mFirstFrame = true;
 
     ALOGI("Need %zu output buffers. coded size: %s, visible rect: %s", *numOutputBuffers,
           toString(mCodedSize).c_str(), toString(mVisibleRect).c_str());
@@ -733,6 +734,11 @@ void V4L2Decoder::serviceDeviceTask(bool event) {
 
         if (bytesUsed > 0) {
             ALOGV("Send output frame(bitstreamId=%d) to client", bitstreamId);
+            if (mFirstFrame) {
+                // Some devices know the visible part once they have decoded a frame only.
+                mFirstFrame = false;
+                mVisibleRect = getVisibleRect(mCodedSize);
+            }
             frame->setBitstreamId(bitstreamId);
             frame->setVisibleRect(mVisibleRect);
             mOutputCb.Run(std::move(frame));
