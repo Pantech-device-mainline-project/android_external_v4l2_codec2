@@ -50,6 +50,8 @@ public:
     uint32_t getBitrate() const { return mBitrate->value; }
     // Get the requested framerate.
     float getFramerate() const { return mFrameRate->value; }
+    // Get the rate at which the frames come in, 0 if unknown.
+    float getOperatingRate() const { return mOperatingRate->value; }
 
     // Request changing the framerate to the specified value.
     void setFramerate(uint32_t framerate) { mFrameRate->value = framerate; }
@@ -115,6 +117,8 @@ protected:
     std::shared_ptr<C2StreamBitrateModeTuning::output> mBitrateMode;
     // The requested framerate, in frames per second.
     std::shared_ptr<C2StreamFrameRateInfo::output> mFrameRate;
+    // The rate at which the frames come in. Higher than the framerate in a slow motion recording.
+    std::shared_ptr<C2OperatingRateTuning> mOperatingRate;
     // The switch-type parameter that will be set to true while client requests keyframe. It
     // will be reset once encoder gets the request.
     std::shared_ptr<C2StreamRequestSyncFrameTuning::output> mRequestKeyFrame;

@@ -743,7 +743,12 @@ bool EncodeComponent::updateEncodingParameters() {
     }
 
     // Ask device to change framerate if it's different from the currently configured framerate.
-    uint32_t framerate = static_cast<uint32_t>(std::round(mInterface->getFramerate()));
+    // The frames of a slow motion recording come in faster than they are played back, and the device
+    // has to keep up with them. It shares out the bitrate by the timestamps.
+    const float operatingRate =
+            std::min(mInterface->getOperatingRate(), VideoEncoder::kMaxOperatingRate);
+    uint32_t framerate = static_cast<uint32_t>(
+            std::round(std::max(mInterface->getFramerate(), operatingRate)));
     if (mFramerate != framerate) {
         ALOG_ASSERT(framerate > 0u);
         ALOGV("Setting framerate to %u", framerate);
@@ -816,7 +821,8 @@ bool EncodeComponent::encode(C2ConstGraphicBlock block, uint64_t index, int64_t 
         // the next frame would be given the bits of all that time, and those after it none.
         const bool steady = mLastFrameInterval && interval < 2 * mLastFrameInterval;
         mLastFrameInterval = interval;
-        if (steady && abs(mFramerate - newFramerate) > kMaxFramerateDiff) {
+        const int64_t framerate = static_cast<int64_t>(std::round(mInterface->getFramerate()));
+        if (steady && abs(framerate - newFramerate) > kMaxFramerateDiff) {
             ALOGV("Adjusting framerate to %" PRId64 " based on frame timestamps", newFramerate);
             mInterface->setFramerate(static_cast<uint32_t>(newFramerate));
         }

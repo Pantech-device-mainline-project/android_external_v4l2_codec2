@@ -27,6 +27,8 @@ public:
     static constexpr size_t kOutputBufferCount = 2;
     static constexpr VideoPixelFormat kInputPixelFormat = VideoPixelFormat::NV12;
 
+    // The highest operating rate to follow. Some apps ask for thousands to have it done quickly.
+    static constexpr float kMaxOperatingRate = 120;
     // The peak bitrate in function of the target bitrate, used when the bitrate mode is VBR.
     static constexpr uint32_t kPeakBitrateMultiplier = 2u;
 

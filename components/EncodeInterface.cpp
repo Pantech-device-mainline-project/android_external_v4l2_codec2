@@ -262,6 +262,12 @@ void EncodeInterface::Initialize(const C2String& name, const SupportedCapabiliti
                          .withSetter(Setter<decltype(*mFrameRate)>::StrictValueWithNoDeps)
                          .build());
 
+    addParameter(DefineParam(mOperatingRate, C2_PARAMKEY_OPERATING_RATE)
+                         .withDefault(new C2OperatingRateTuning(0.))
+                         .withFields({C2F(mOperatingRate, value).any()})
+                         .withSetter(Setter<decltype(*mOperatingRate)>::NonStrictValueWithNoDeps)
+                         .build());
+
     addParameter(DefineParam(mBitrate, C2_PARAMKEY_BITRATE)
                          .withDefault(new C2StreamBitrateInfo::output(0u, kDefaultBitrate))
                          .withFields({C2F(mBitrate, value).inRange(0, kMaxBitrate)})
